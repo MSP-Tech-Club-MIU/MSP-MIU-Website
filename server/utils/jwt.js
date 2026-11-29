@@ -230,10 +230,36 @@ const verifyToken = (token) => {
     }
 };
 
+const verifyTokenIgnoreExpiration = (token) => {
+    try {
+        const secretValidation = validateJWTSecret(false);
+        const secret = process.env.JWT_SECRET;
+
+        if (!secret) {
+            return { success: false, error: 'JWT_SECRET environment variable is not set' };
+        }
+
+        if (!secretValidation.valid && secret.length < 16) {
+            return { success: false, error: secretValidation.error };
+        }
+
+        if (!token || typeof token !== 'string') {
+            return { success: false, error: 'Invalid token format' };
+        }
+
+        const secretToUse = secretValidation.valid ? secretValidation.secret : secret;
+        const decoded = jwt.verify(token, secretToUse, { ignoreExpiration: true });
+        return { success: true, decoded };
+    } catch (error) {
+        return { success: false, error: 'Invalid token' };
+    }
+};
+
 module.exports = {
     validateJWTSecret,
     getJWTExpiration,
     generateToken,
-    verifyToken
+    verifyToken,
+    verifyTokenIgnoreExpiration
 };
 

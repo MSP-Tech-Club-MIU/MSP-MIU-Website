@@ -352,12 +352,40 @@ class ApiService {
       const result = await response.json();
 
       if (!response.ok) {
-        throw new Error(result.error || 'Token verification failed');
+        const err = new Error(result.error || 'Token verification failed');
+        err.expired = Boolean(result.expired);
+        throw err;
       }
 
       return result;
     } catch (error) {
       console.error('Error verifying activation token:', error);
+      throw error;
+    }
+  }
+
+  // Resend activation email for expired/missed member or delegate account creation
+  static async resendActivationEmail({ token = null, email = null } = {}) {
+    try {
+      const body = {};
+      if (token) body.token = token;
+      if (email) body.email = email;
+
+      const response = await fetch(`${API_BASE_URL}/auth/resend-activation`, {
+        method: 'POST',
+        headers: this.getHeaders(),
+        body: JSON.stringify(body),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.error || 'Failed to resend activation email');
+      }
+
+      return result;
+    } catch (error) {
+      console.error('Error resending activation email:', error);
       throw error;
     }
   }

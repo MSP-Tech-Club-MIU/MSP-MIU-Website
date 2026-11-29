@@ -1495,6 +1495,14 @@ paths:
       responses:
         '201':
           description: Registered
+  /auth/resend-activation:
+    post:
+      summary: 'Create/submit /auth/resend-activation'
+      responses:
+        '200':
+          description: Success
+      tags:
+        - Auth
   /auth/reset-password:
     post:
       tags:
@@ -2414,6 +2422,60 @@ paths:
   '/courses/{id}/admin':
     get:
       summary: 'Get /courses/{id}/admin'
+      responses:
+        '200':
+          description: Success
+      tags:
+        - courses
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        -
+          bearerAuth: []
+  '/courses/{id}/certificates/resolve-drive':
+    post:
+      summary: 'Create/submit /courses/{id}/certificates/resolve-drive'
+      responses:
+        '200':
+          description: Success
+      tags:
+        - courses
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        -
+          bearerAuth: []
+  '/courses/{id}/certificates/send':
+    post:
+      summary: 'Create/submit /courses/{id}/certificates/send'
+      responses:
+        '200':
+          description: Success
+      tags:
+        - courses
+      parameters:
+        -
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        -
+          bearerAuth: []
+  '/courses/{id}/certificates/test':
+    post:
+      summary: 'Create/submit /courses/{id}/certificates/test'
       responses:
         '200':
           description: Success

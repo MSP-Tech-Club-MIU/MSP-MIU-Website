@@ -12,6 +12,7 @@ const AccountActivation: React.FC = () => {
   const navigate = useNavigate();
   const token = searchParams.get('token') || '';
   const emailParam = searchParams.get('email') || ''; // Legacy support
+  const isResendMode = searchParams.get('resend') === '1';
   
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -22,6 +23,11 @@ const AccountActivation: React.FC = () => {
   const [verifyingToken, setVerifyingToken] = useState(true);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isActivated, setIsActivated] = useState(false);
+  const [isTokenExpired, setIsTokenExpired] = useState(false);
+  const [resendEmailInput, setResendEmailInput] = useState('');
+  const [resendLoading, setResendLoading] = useState(false);
+  const [resendSuccess, setResendSuccess] = useState('');
+  const [resendError, setResendError] = useState('');
 
   const verifyToken = useCallback(async () => {
     try {
@@ -34,6 +40,7 @@ const AccountActivation: React.FC = () => {
       }
     } catch (error: any) {
       const errorMessage = error.message || 'Invalid or expired activation token.';
+      setIsTokenExpired(Boolean(error.expired));
       setErrors({ submit: errorMessage });
     } finally {
       setVerifyingToken(false);
@@ -50,10 +57,12 @@ const AccountActivation: React.FC = () => {
       setVerifyingToken(false);
     } else {
       // No token or email provided
-      setErrors({ submit: 'Invalid activation link. Please use the link from your email.' });
+      if (!isResendMode) {
+        setErrors({ submit: 'Invalid activation link. Please use the link from your email.' });
+      }
       setVerifyingToken(false);
     }
-  }, [token, emailParam, verifyToken]);
+  }, [token, emailParam, isResendMode, verifyToken]);
 
   const handlePasswordChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value;
@@ -116,6 +125,34 @@ const AccountActivation: React.FC = () => {
     }
   };
 
+  const handleResendEmail = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setResendError('');
+    setResendSuccess('');
+
+    const trimmedEmail = resendEmailInput.trim();
+    const useToken = Boolean(token && isTokenExpired && !trimmedEmail);
+
+    if (!useToken && !trimmedEmail) {
+      setResendError('Please enter your email address.');
+      return;
+    }
+
+    setResendLoading(true);
+    try {
+      const result = await ApiService.resendActivationEmail(
+        useToken ? { token } : { email: trimmedEmail }
+      );
+      setResendSuccess(
+        result.message || 'A new activation email has been sent. Please check your inbox and spam folder.'
+      );
+    } catch (error: any) {
+      setResendError(error.message || 'Failed to resend activation email. Please try again.');
+    } finally {
+      setResendLoading(false);
+    }
+  };
+
   // Show loading state while verifying token
   if (verifyingToken) {
     return (
@@ -132,24 +169,94 @@ const AccountActivation: React.FC = () => {
     );
   }
 
-  // Show error if no valid email after verification
+  // Show error / resend view if no valid email after verification
   if (!email && !verifyingToken) {
+    const showEmailInput = !token || !isTokenExpired || Boolean(resendError);
     return (
       <div className="account-activation-container">
+        <BackButton to="/login" label="Back to Login" />
         <div className="activation-card">
           <div className="activation-header">
             <img src={mspLogo} alt="MSP Logo" className="activation-logo" />
-            <h1 className="activation-title">Invalid Activation Link</h1>
-            <p className="activation-subtitle">The activation link is invalid or has expired.</p>
+            <h1 className="activation-title">
+              {isResendMode
+                ? 'Resend Activation Email'
+                : isTokenExpired
+                  ? 'Activation Link Expired'
+                  : 'Invalid Activation Link'}
+            </h1>
+            <p className="activation-subtitle">
+              {isResendMode
+                ? 'Enter the email address on your member or delegate application to receive a new activation link.'
+                : isTokenExpired
+                  ? 'Your 1-day activation link has expired. Request a new email below to create your account.'
+                  : 'The activation link is invalid or has expired.'}
+            </p>
           </div>
-          {errors.submit && <div className="error-message submit-error">{errors.submit}</div>}
-          <button 
-            className="success-button"
-            onClick={() => navigate('/')}
-            style={{ marginTop: '20px' }}
-          >
-            Go to Home
-          </button>
+
+          {!isResendMode && !resendSuccess && errors.submit && (
+            <div className="error-message submit-error">{errors.submit}</div>
+          )}
+
+          {resendSuccess ? (
+            <div className="resend-activation-box">
+              <div className="resend-success-banner">{resendSuccess}</div>
+              <button
+                type="button"
+                className="success-button"
+                onClick={() => navigate('/login')}
+              >
+                Go to Login
+              </button>
+            </div>
+          ) : (
+            <form className="resend-activation-box" onSubmit={handleResendEmail}>
+              {showEmailInput && (
+                <div className="input-group">
+                  <label htmlFor="resendEmail" className="input-label">Email</label>
+                  <input
+                    type="email"
+                    id="resendEmail"
+                    name="resendEmail"
+                    value={resendEmailInput}
+                    onChange={(e) => {
+                      setResendEmailInput(e.target.value);
+                      if (resendError) setResendError('');
+                    }}
+                    placeholder="Enter your registered email"
+                    className="login-input"
+                    autoComplete="email"
+                  />
+                </div>
+              )}
+
+              {resendError && <div className="error-message submit-error">{resendError}</div>}
+
+              <div className="resend-actions">
+                <button
+                  type="submit"
+                  className={`login-submit-btn ${resendLoading ? 'loading' : ''}`}
+                  disabled={resendLoading}
+                >
+                  {resendLoading ? (
+                    <div className="loading-spinner">
+                      <div className="spinner"></div>
+                      Sending Email...
+                    </div>
+                  ) : (
+                    'Resend Email'
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => navigate('/')}
+                >
+                  Go to Home
+                </button>
+              </div>
+            </form>
+          )}
         </div>
       </div>
     );
