@@ -281,6 +281,50 @@
   box-shadow: 0 4px 12px rgba(13, 123, 216, 0.4);
 }
 
+.resend-activation-box {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 16px;
+}
+
+.resend-success-banner {
+  text-align: center;
+  font-size: 14px;
+  line-height: 1.5;
+  padding: 14px;
+  color: #81c784;
+  background: rgba(76, 175, 80, 0.12);
+  border: 1px solid rgba(76, 175, 80, 0.35);
+  border-radius: 10px;
+}
+
+.resend-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.secondary-button {
+  width: 100%;
+  padding: 14px 24px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: transparent;
+  color: rgba(255, 255, 255, 0.85);
+  font-weight: 600;
+  font-size: 15px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.secondary-button:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.3);
+  color: white;
+}
+
 @media (max-width: 480px) {
   .activation-card,
   .activation-success-card {

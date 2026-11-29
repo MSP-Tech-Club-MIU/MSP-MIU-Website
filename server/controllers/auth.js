@@ -1,11 +1,15 @@
 const bcrypt = require('bcrypt');
 const { User, Member, Board, PasswordToken } = require('../models');
-const { generateToken: generateJWTToken, verifyToken: verifyJWTToken } = require('../utils/jwt');
+const { generateToken: generateJWTToken, verifyToken: verifyJWTToken, verifyTokenIgnoreExpiration } = require('../utils/jwt');
 const logger = require('../utils/logger');
 const { logAuditEvent, logError, logSecurityEvent } = logger;
 const { resolveSeasonIdForWrite, getDefaultSeasonId } = require('../utils/seasonFilter');
 const { findMemberByEmailPreferCurrentSeason } = require('../utils/memberEnrollment');
 const { checkBlacklist } = require('../utils/blacklistCheck');
+const { sendActivationEmailForMember } = require('../utils/activationEmail');
+
+const RESEND_ACTIVATION_COOLDOWN_MS = 60 * 1000;
+const resendActivationLastSent = new Map();
 
 /**
  * Login user
@@ -571,6 +575,7 @@ const verifyActivationToken = async (req, res) => {
             
             return res.status(400).json({
                 success: false,
+                expired: tokenResult.error === 'Token expired',
                 error: tokenResult.error === 'Token expired' 
                     ? 'Activation link has expired. Please request a new activation email.'
                     : 'Invalid activation token.'
@@ -1394,6 +1399,131 @@ const resetPassword = async (req, res) => {
     }
 };
 
+/**
+ * Resend account activation email for members and delegates
+ * POST /api/auth/resend-activation
+ * Accepts { token } (including expired activation tokens) or { email }
+ */
+const resendActivationEmail = async (req, res) => {
+    try {
+        const { token, email } = req.body || {};
+
+        if (!token && !email) {
+            return res.status(400).json({
+                success: false,
+                error: 'Email address or activation token is required'
+            });
+        }
+
+        let targetEmail = email ? String(email).trim() : null;
+        let memberId = null;
+
+        if (token) {
+            const decodedResult = verifyTokenIgnoreExpiration(token);
+            if (decodedResult.success && decodedResult.decoded) {
+                const decoded = decodedResult.decoded;
+                if (decoded.type === 'board_activation') {
+                    return res.status(400).json({
+                        success: false,
+                        error: 'Board account activation links must be resent by an administrator.'
+                    });
+                }
+                if (decoded.email) {
+                    targetEmail = String(decoded.email).trim();
+                }
+                if (decoded.member_id) {
+                    memberId = decoded.member_id;
+                }
+            } else if (!targetEmail) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'Invalid activation token. Please enter your email address to request a new email.'
+                });
+            }
+        }
+
+        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+        if (!targetEmail || !emailRegex.test(targetEmail)) {
+            return res.status(400).json({
+                success: false,
+                error: 'Please enter a valid email address.'
+            });
+        }
+
+        let member = null;
+        if (memberId) {
+            member = await Member.findByPk(memberId);
+        }
+        if (!member) {
+            member = await findMemberByEmailPreferCurrentSeason(targetEmail);
+        }
+
+        if (!member) {
+            return res.status(404).json({
+                success: false,
+                error: 'No pending member or delegate account found for this email address.'
+            });
+        }
+
+        const existingUser = await User.findOne({ where: { email: member.email } });
+        if (existingUser && (existingUser.is_active || existingUser.password_hash)) {
+            return res.status(400).json({
+                success: false,
+                error: 'This account is already activated. Please log in instead.'
+            });
+        }
+
+        const cooldownKey = String(member.email).trim().toLowerCase();
+        const lastSentAt = resendActivationLastSent.get(cooldownKey);
+        if (lastSentAt && Date.now() - lastSentAt < RESEND_ACTIVATION_COOLDOWN_MS) {
+            return res.status(429).json({
+                success: false,
+                error: 'Please wait a minute before requesting another activation email.'
+            });
+        }
+
+        const { sendEmail } = await import('../utils/email.mjs');
+        const result = await sendActivationEmailForMember(member, sendEmail);
+
+        if (result.skipped) {
+            return res.status(400).json({
+                success: false,
+                error: result.reason || 'This account is already activated.'
+            });
+        }
+
+        if (!result.success) {
+            return res.status(500).json({
+                success: false,
+                error: result.error || 'Failed to send activation email'
+            });
+        }
+
+        resendActivationLastSent.set(cooldownKey, Date.now());
+
+        logAuditEvent('ACTIVATION_EMAIL_RESENT', {
+            member_id: member.member_id,
+            role: member.role,
+            email: member.email
+        }, req);
+
+        res.json({
+            success: true,
+            message: 'A new activation email has been sent. Please check your inbox and spam folder.'
+        });
+    } catch (error) {
+        logError('auth.resendActivationEmail', error, {
+            token_provided: !!req.body?.token,
+            email_provided: !!req.body?.email
+        }, req);
+
+        res.status(500).json({
+            success: false,
+            error: 'Internal server error'
+        });
+    }
+};
+
 module.exports = {
     login,
     register,
@@ -1402,6 +1532,7 @@ module.exports = {
     changePassword,
     verifyToken,
     verifyActivationToken,
+    resendActivationEmail,
     activateAccount,
     forgotPassword,
     resetPassword

@@ -564,7 +564,10 @@ export const Login = () => {
                   )}
                 </div>
 
-                <div className="login-form-options">
+                <div className="login-form-options" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                  <Link to="/account-activation?resend=1" className="login-text-btn">
+                    Resend Activation Email
+                  </Link>
                   <button
                     type="button"
                     className="login-text-btn"
