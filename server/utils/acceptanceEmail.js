@@ -1,5 +1,6 @@
 const Member = require('../models/Member');
 const Department = require('../models/Department');
+const User = require('../models/User');
 const { renderTemplate } = require('./emailTemplates/render');
 const { departmentHasWhatsApp, getGeneralWhatsAppLink } = require('./emailTemplates/defaults');
 
@@ -141,11 +142,24 @@ async function sendAcceptanceEmailsToMembers(options = {}) {
     attributes: ['member_id', 'full_name', 'email', 'department_id', 'role']
   });
 
+  const existingUsers = await User.findAll({
+    attributes: ['email', 'is_active', 'password_hash']
+  });
+  const activeUserEmails = new Set(
+    existingUsers
+      .filter((u) => u.is_active || u.password_hash)
+      .map((u) => String(u.email || '').trim().toLowerCase())
+  );
+
   const validRecipients = [];
   let skipped = 0;
   for (const m of members) {
     const email = String(m.email || '').trim();
     if (!email) {
+      skipped++;
+      continue;
+    }
+    if (activeUserEmails.has(email.toLowerCase())) {
       skipped++;
       continue;
     }
