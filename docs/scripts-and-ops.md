@@ -6,6 +6,7 @@ One-off and maintenance tools live under [`server/scripts/`](../server/scripts/)
 
 | Script | Action |
 |--------|--------|
+| `patch:team-phone-numbers` | Manually ensure nullable phone snapshots on `team_members` and `team_invitations` (also ensured automatically at API startup) |
 | `patch:season-schema` | `node server/scripts/patchSeasonSchema.js` |
 | `cleanup:users-indexes` | `node server/scripts/cleanupUsersIndexes.js` |
 | `docs:openapi` | Regenerate `docs/openapi.yaml` from routes |
@@ -21,6 +22,7 @@ Run other scripts with `node` / `node --experimental-modules` as appropriate for
 | `patchEmailSchema.js` | Email templates + department WhatsApp columns |
 | `patchSuggestionSchema.js` | Guest suggestions (nullable member, name/email) |
 | `patchBoardFaculty.js` | Align `board.faculty` ENUM |
+| `patchTeamPhoneNumbers.js` | Add nullable team leader/member phone columns |
 | `patchFooterSiteContent.js` | Footer SiteContent patch |
 | `cleanupUsersIndexes.js` | Dry-run/apply drop of duplicate `users` indexes |
 

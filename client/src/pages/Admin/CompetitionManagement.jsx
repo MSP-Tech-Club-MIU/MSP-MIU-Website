@@ -1762,6 +1762,7 @@ const CompetitionManagement = () => {
                                   <div style={{ fontWeight: 600 }}>{member.full_name || 'Unnamed member'}</div>
                                   <div style={{ opacity: 0.85 }}>ID: {member.university_id || '—'}</div>
                                   <div style={{ opacity: 0.85 }}>Email: {member.email || '—'}</div>
+                                  <div style={{ opacity: 0.85 }}>Phone: {member.phone_number || '—'}</div>
                                 </div>
                               ))}
                             </div>
@@ -1873,6 +1874,7 @@ const CompetitionManagement = () => {
                               <th>Name</th>
                               <th>ID</th>
                               <th>Email</th>
+                              <th>Phone</th>
                               <th>Role</th>
                               <th>Actions</th>
                             </tr>
@@ -1920,6 +1922,7 @@ const CompetitionManagement = () => {
                                     member.email || '—'
                                   )}
                                 </td>
+                                <td>{member.phone_number || '—'}</td>
                                 <td>{member.role || 'member'}</td>
                                 <td>
                                   {editingMemberId === member.team_member_id ? (
@@ -1978,6 +1981,7 @@ const CompetitionManagement = () => {
                               <th>Name</th>
                               <th>ID</th>
                               <th>Email</th>
+                              <th>Phone</th>
                               <th>Status</th>
                               <th>Actions</th>
                             </tr>
@@ -1988,6 +1992,7 @@ const CompetitionManagement = () => {
                                 <td>{inv.invited_name || '—'}</td>
                                 <td>{inv.invited_university_id || '—'}</td>
                                 <td>{inv.invited_email || '—'}</td>
+                                <td>{inv.phone_number || '—'}</td>
                                 <td>{inv.status || 'pending'}</td>
                                 <td>
                                   <button

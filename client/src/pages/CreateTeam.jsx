@@ -11,6 +11,18 @@ import { FiUsers, FiMail, FiPlusCircle, FiX, FiAlertCircle } from 'react-icons/f
 /** Non-team-based (individual) competition — DB column `is_team_based` false */
 const isSoloStyleCompetition = (c) => c && (c.is_team_based === false || c.is_team_based === 0);
 
+const normalizeEgyptianPhoneNumber = (phone) => {
+  const ascii = String(phone || '')
+    .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 1632))
+    .replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 1776));
+  let digits = ascii.replace(/\D/g, '');
+  if (digits.startsWith('0020')) digits = digits.slice(4);
+  else if (digits.startsWith('20')) digits = digits.slice(2);
+  if (digits.startsWith('0')) digits = digits.slice(1);
+  if (!/^1[0125]\d{8}$/.test(digits)) return '';
+  return `+20${digits}`;
+};
+
 const CreateTeam = () => {
   const { id: competitionId } = useParams();
   const navigate = useNavigate();
@@ -23,11 +35,13 @@ const CreateTeam = () => {
   const [leaderData, setLeaderData] = useState({
     name: '',
     university_id: '',
-    email: ''
+    email: '',
+    phone_number: ''
   });
   const [account, setAccount] = useState(null);
   const [leaderMode, setLeaderMode] = useState('other');
   const [creatorJoins, setCreatorJoins] = useState(false);
+  const [creatorPhoneNumber, setCreatorPhoneNumber] = useState('');
   const [teamMembers, setTeamMembers] = useState([]);
   const [formErrors, setFormErrors] = useState({});
 
@@ -51,7 +65,8 @@ const CreateTeam = () => {
         setTeamMembers(Array(minMembers).fill(null).map(() => ({
           name: '',
           university_id: '',
-          email: ''
+          email: '',
+          phone_number: ''
         })));
       } catch (err) {
         console.error('Error fetching competition:', err);
@@ -80,7 +95,8 @@ const CreateTeam = () => {
         setLeaderData({
           name: profile.full_name || '',
           university_id: profile.university_id || '',
-          email: profile.email || ''
+          email: profile.email || '',
+          phone_number: profile.phone_number || ''
         });
       } catch (err) {
         // Not fatal: the user can still type leader details manually.
@@ -123,7 +139,7 @@ const CreateTeam = () => {
 
   const addMemberField = () => {
     if (teamMembers.length < (competition?.max_team_size - 1 || 0)) {
-      setTeamMembers([...teamMembers, { name: '', university_id: '', email: '' }]);
+      setTeamMembers([...teamMembers, { name: '', university_id: '', email: '', phone_number: '' }]);
     }
   };
 
@@ -156,12 +172,14 @@ const CreateTeam = () => {
       setLeaderData({
         name: account.full_name || '',
         university_id: account.university_id || '',
-        email: account.email || ''
+        email: account.email || '',
+        phone_number: account.phone_number || ''
       });
       setCreatorJoins(false);
     } else {
-      setLeaderData({ name: '', university_id: '', email: '' });
+      setLeaderData({ name: '', university_id: '', email: '', phone_number: '' });
       setCreatorJoins((competition?.max_team_size || 0) > 1);
+      setCreatorPhoneNumber(account?.phone_number || '');
     }
   };
 
@@ -210,6 +228,12 @@ const CreateTeam = () => {
     ) {
       errors.leaderEmail = 'That is your account email. Choose "Use my account" instead.';
     }
+
+    if (!leaderData.phone_number.trim()) {
+      errors.leaderPhoneNumber = 'Phone number is required';
+    } else if (!normalizeEgyptianPhoneNumber(leaderData.phone_number)) {
+      errors.leaderPhoneNumber = 'Enter a valid Egyptian mobile number, e.g. 01012345678';
+    }
     
     // Skip team validation for solo competitions
     if (isSoloStyleCompetition(competition)) {
@@ -235,7 +259,7 @@ const CreateTeam = () => {
 
     // Validate each member
     teamMembers.forEach((member, index) => {
-      const hasAnyData = member.name.trim() || member.university_id.trim() || member.email.trim();
+      const hasAnyData = member.name.trim() || member.university_id.trim() || member.email.trim() || member.phone_number.trim();
       
       if (hasAnyData) {
         // If any field is filled, all fields are required
@@ -256,8 +280,22 @@ const CreateTeam = () => {
         } else if (!emailRegex.test(member.email)) {
           errors[`email_${index}`] = 'Must be a valid @miuegypt.edu.eg email';
         }
+
+        if (!member.phone_number.trim()) {
+          errors[`phone_number_${index}`] = 'Phone number is required';
+        } else if (!normalizeEgyptianPhoneNumber(member.phone_number)) {
+          errors[`phone_number_${index}`] = 'Enter a valid Egyptian mobile number, e.g. 01012345678';
+        }
       }
     });
+
+    if (creatorJoins) {
+      if (!creatorPhoneNumber.trim()) {
+        errors.creatorPhoneNumber = 'Your phone number is required to join the team';
+      } else if (!normalizeEgyptianPhoneNumber(creatorPhoneNumber)) {
+        errors.creatorPhoneNumber = 'Enter a valid Egyptian mobile number, e.g. 01012345678';
+      }
+    }
 
     // Check for duplicate emails (including leader and the joining creator)
     const emails = validMembers.map(m => m.email.toLowerCase()).filter(e => e);
@@ -316,9 +354,14 @@ const CreateTeam = () => {
         leader_name: leaderData.name,
         leader_university_id: leaderData.university_id,
         leader_email: leaderData.email,
-        members: validMembers,
+        leader_phone_number: normalizeEgyptianPhoneNumber(leaderData.phone_number),
+        members: validMembers.map((member) => ({
+          ...member,
+          phone_number: normalizeEgyptianPhoneNumber(member.phone_number)
+        })),
         leader_mode: leaderIsAccount ? 'self' : 'other',
-        add_creator_as_member: !leaderIsAccount && Boolean(account) && creatorJoins
+        add_creator_as_member: !leaderIsAccount && Boolean(account) && creatorJoins,
+        creator_phone_number: creatorJoins ? normalizeEgyptianPhoneNumber(creatorPhoneNumber) : ''
       });
 
       // Team members submitted here are already processed server-side by
@@ -520,6 +563,21 @@ const CreateTeam = () => {
                     <span className="CreateTeamPage__fieldError">{formErrors.leaderEmail}</span>
                   )}
                 </div>
+
+                <div className="CreateTeamPage__fieldWrapper">
+                  <input
+                    type="tel"
+                    className={`CreateTeamPage__input ${formErrors.leaderPhoneNumber ? 'error' : ''}`}
+                    value={leaderData.phone_number}
+                    onChange={(e) => setLeaderData({ ...leaderData, phone_number: e.target.value })}
+                    placeholder="Leader phone (e.g., 01012345678)"
+                    autoComplete="tel"
+                    disabled={submitting}
+                  />
+                  {formErrors.leaderPhoneNumber && (
+                    <span className="CreateTeamPage__fieldError">{formErrors.leaderPhoneNumber}</span>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -543,7 +601,10 @@ const CreateTeam = () => {
                     type="button"
                     className={`CreateTeamPage__creatorChoice ${creatorJoins ? 'is-selected' : ''}`}
                     aria-pressed={creatorJoins}
-                    onClick={() => setCreatorJoins(true)}
+                    onClick={() => {
+                      setCreatorPhoneNumber(account.phone_number || '');
+                      setCreatorJoins(true);
+                    }}
                     disabled={submitting || (competition?.max_team_size || 1) < 2}
                   >
                     <strong>Add me as a member</strong>
@@ -566,6 +627,23 @@ const CreateTeam = () => {
                     </span>
                   </button>
                 </div>
+
+                {creatorJoins && (
+                  <div className="CreateTeamPage__fieldWrapper CreateTeamPage__creatorPhone">
+                    <input
+                      type="tel"
+                      className={`CreateTeamPage__input ${formErrors.creatorPhoneNumber ? 'error' : ''}`}
+                      value={creatorPhoneNumber}
+                      onChange={(e) => setCreatorPhoneNumber(e.target.value)}
+                      placeholder="Your phone (e.g., 01012345678)"
+                      autoComplete="tel"
+                      disabled={submitting}
+                    />
+                    {formErrors.creatorPhoneNumber && (
+                      <span className="CreateTeamPage__fieldError">{formErrors.creatorPhoneNumber}</span>
+                    )}
+                  </div>
+                )}
 
                 {(competition?.max_team_size || 1) < 2 && (
                   <p className="CreateTeamPage__creatorLimit">
@@ -653,6 +731,21 @@ const CreateTeam = () => {
                           <span className="CreateTeamPage__fieldError">{formErrors[`email_${index}`]}</span>
                         )}
                       </div>
+
+                      <div className="CreateTeamPage__fieldWrapper">
+                        <input
+                          type="tel"
+                          className={`CreateTeamPage__input ${formErrors[`phone_number_${index}`] ? 'error' : ''}`}
+                          value={member.phone_number}
+                          onChange={(e) => updateMember(index, 'phone_number', e.target.value)}
+                          placeholder="Phone (e.g., 01012345678)"
+                          autoComplete="tel"
+                          disabled={submitting}
+                        />
+                        {formErrors[`phone_number_${index}`] && (
+                          <span className="CreateTeamPage__fieldError">{formErrors[`phone_number_${index}`]}</span>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -688,7 +781,7 @@ const CreateTeam = () => {
             {leaderData.name && leaderData.email ? (
               <p>
                 <strong>{leaderData.name}</strong> (Team Leader) - {leaderData.university_id}<br />
-                <span className="CreateTeamPage__summaryEmail">{leaderData.email}</span>
+                <span className="CreateTeamPage__summaryEmail">{leaderData.email} · {leaderData.phone_number}</span>
               </p>
             ) : (
               <p>
@@ -702,13 +795,13 @@ const CreateTeam = () => {
                   {creatorJoins && account && (
                     <li>
                       <strong>{account.full_name || account.email}</strong> ({account.university_id})<br />
-                      <span className="CreateTeamPage__summaryEmail">{account.email} — you</span>
+                      <span className="CreateTeamPage__summaryEmail">{account.email} · {creatorPhoneNumber} — you</span>
                     </li>
                   )}
                   {teamMembers.filter(m => m.name.trim() && m.email.trim()).map((member, index) => (
                     <li key={index}>
                       <strong>{member.name}</strong> ({member.university_id})<br />
-                      <span className="CreateTeamPage__summaryEmail">{member.email}</span>
+                      <span className="CreateTeamPage__summaryEmail">{member.email} · {member.phone_number}</span>
                     </li>
                   ))}
                 </ul>

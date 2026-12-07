@@ -28,6 +28,7 @@ Live site reference: `https://msp-miu.tech`.
 
 - Prefer patch scripts over `DB_SYNC_ALTER=true`.
 - After deploy of schema-related code, run the relevant `server/scripts/patch*.js` once.
+- Team phone storage runs an idempotent, nullable-column migration during API startup. The app logs a warning and remains available if the database is unreachable or denies `ALTER TABLE`; in that case, team creation with phone numbers reports that storage is unavailable. `npm run patch:team-phone-numbers` can also run it manually.
 - Keep a default season set so `adminAuth` continues to work.
 
 ## Media

@@ -173,6 +173,10 @@
     margin-bottom: 12px;
 }
 
+.CreateTeamPage__creatorPhone {
+    margin-top: 12px;
+}
+
 .CreateTeamPage__creatorAccount {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;

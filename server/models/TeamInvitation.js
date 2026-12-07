@@ -40,6 +40,10 @@ const TeamInvitation = sequelize.define('TeamInvitation', {
     type: DataTypes.STRING(50),
     allowNull: true
   },
+  phone_number: {
+    type: DataTypes.STRING(20),
+    allowNull: true
+  },
   token: {
     type: DataTypes.STRING(255),
     allowNull: false,
