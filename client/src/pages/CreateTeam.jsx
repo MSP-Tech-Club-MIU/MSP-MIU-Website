@@ -28,6 +28,7 @@ const CreateTeam = () => {
   const navigate = useNavigate();
   
   const [loading, setLoading] = useState(true);
+  const [accountLoading, setAccountLoading] = useState(() => ApiService.isAuthenticated());
   const [submitting, setSubmitting] = useState(false);
   const [competition, setCompetition] = useState(null);
   const [error, setError] = useState(null);
@@ -84,7 +85,10 @@ const CreateTeam = () => {
     let cancelled = false;
 
     const loadAccount = async () => {
-      if (!ApiService.isAuthenticated()) return;
+      if (!ApiService.isAuthenticated()) {
+        setAccountLoading(false);
+        return;
+      }
 
       try {
         const profile = await ApiService.getProfile();
@@ -101,6 +105,8 @@ const CreateTeam = () => {
       } catch (err) {
         // Not fatal: the user can still type leader details manually.
         console.error('Unable to load account details for team creation:', err);
+      } finally {
+        if (!cancelled) setAccountLoading(false);
       }
     };
 
@@ -128,7 +134,8 @@ const CreateTeam = () => {
         next.length > maxAdditionalMembers &&
         !next[next.length - 1].name.trim() &&
         !next[next.length - 1].university_id.trim() &&
-        !next[next.length - 1].email.trim()
+        !next[next.length - 1].email.trim() &&
+        !(next[next.length - 1].phone_number || '').trim()
       ) {
         next.pop();
       }
@@ -183,7 +190,7 @@ const CreateTeam = () => {
     }
   };
 
-  const leaderIsAccount = Boolean(account) && leaderMode === 'self';
+  const leaderIsAccount = ApiService.isAuthenticated() && (!account || leaderMode === 'self');
   const maxAdditionalMembers = Math.max(
     0,
     (competition?.max_team_size || 1) - 1 - (creatorJoins ? 1 : 0)
@@ -205,21 +212,21 @@ const CreateTeam = () => {
     const universityIdRegex = /^\d{4}\/\d{5}$/; // Format: 2023/98765
     
     // Validate leader data
-    if (!leaderData.name.trim()) {
+    if (!leaderIsAccount && !leaderData.name.trim()) {
       errors.leaderName = 'Your name is required';
-    } else if (leaderData.name.length < 3) {
+    } else if (!leaderIsAccount && leaderData.name.length < 3) {
       errors.leaderName = 'Name must be at least 3 characters';
     }
 
-    if (!leaderData.university_id.trim()) {
+    if (!leaderIsAccount && !leaderData.university_id.trim()) {
       errors.leaderUniversityId = 'Your University ID is required';
-    } else if (!universityIdRegex.test(leaderData.university_id)) {
+    } else if (!leaderIsAccount && !universityIdRegex.test(leaderData.university_id)) {
       errors.leaderUniversityId = 'Invalid University ID format';
     }
 
-    if (!leaderData.email.trim()) {
+    if (!leaderIsAccount && !leaderData.email.trim()) {
       errors.leaderEmail = 'Your MIU email is required';
-    } else if (!emailRegex.test(leaderData.email)) {
+    } else if (!leaderIsAccount && !emailRegex.test(leaderData.email)) {
       errors.leaderEmail = 'Must be a valid @miuegypt.edu.eg email';
     } else if (
       account &&
@@ -371,19 +378,15 @@ const CreateTeam = () => {
       const creatorIsMember = teamData.creator_is_member === true;
 
       if (!account && teamData.pending_leader_activation) {
-        const message = isSoloStyleCompetition(competition)
-          ? 'Registration successful! Check your email to activate your account and start the competition.'
-          : 'Team created! Check your email to activate your account and access your team.';
+        const message = 'Team created! We emailed the team leader to activate their account and access the team.';
 
         navigate('/', { state: { message } });
-      } else if (!account) {
-        navigate(`/competitions/${competitionId}/team/${teamData.team_id}`);
-      } else if (leaderIsAccount || creatorIsMember) {
+      } else if (creatorIsMember) {
         navigate(`/competitions/${competitionId}/team/${teamData.team_id}`);
       } else {
         const message = teamData.pending_leader_activation
           ? 'Team created! We emailed the team leader to activate their account and access the team.'
-          : 'Team created successfully!';
+          : teamData.message || 'Team created successfully!';
 
         navigate('/', {
           state: { message }
@@ -397,7 +400,7 @@ const CreateTeam = () => {
     }
   };
 
-  if (loading) {
+  if (loading || accountLoading) {
     return <PageLoader />;
   }
 
@@ -484,8 +487,12 @@ const CreateTeam = () => {
             </label>
             <p className="CreateTeamPage__hint">
               {isSoloStyleCompetition(competition)
-                ? 'Please provide your details. You must use your MIU email (@miuegypt.edu.eg)'
-                : account
+                ? leaderIsAccount
+                  ? 'Your signed-in account will be used for this registration.'
+                  : 'Please provide your details. You must use your MIU email (@miuegypt.edu.eg)'
+                : leaderIsAccount
+                  ? 'Your signed-in account will be used as the team leader.'
+                  : account
                   ? 'Choose whether you are the team leader or whether someone else on the team is.'
                   : 'As the team leader, please provide your details. You must use your MIU email (@miuegypt.edu.eg)'}
             </p>

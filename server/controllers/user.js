@@ -336,12 +336,8 @@ const getProfile = async (req, res) => {
         const userObj = user.toJSON();
         const [memberRecords, defaultSeason] = await Promise.all([
             Member.findAll({
-                where: {
-                    [Op.or]: [
-                        { user_id: userId },
-                        { email: userObj.email }
-                    ]
-                },
+                // Trust only an explicit account link; email alone can expose another member's phone.
+                where: { user_id: userId },
                 attributes: ['member_id', 'phone_number', 'season_id'],
                 order: [['season_id', 'DESC'], ['member_id', 'DESC']]
             }).catch((error) => {

@@ -87,4 +87,4 @@ erDiagram
 
 ## Sync behavior
 
-`syncModels()` prefers plain `sequelize.sync()`. Setting `DB_SYNC_ALTER=true` enables `alter: true`, which can hit MySQL index limits — use [patch scripts](./scripts-and-ops.md) instead for schema evolution.
+`syncModels()` prefers plain `sequelize.sync()`. Setting `DB_SYNC_ALTER=true` enables `alter: true` only outside production; production always ignores the flag. Alter sync can hit MySQL index limits, so use [patch scripts](./scripts-and-ops.md) for schema evolution.

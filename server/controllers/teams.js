@@ -47,7 +47,7 @@ function normalizeEgyptianPhoneNumber(phone) {
 }
 
 async function insertTeamMembership(teamId, userId, role, phoneNumber = null) {
-    if (await hasColumn(db, 'team_members', 'phone_number')) {
+    if (phoneNumber) {
         return db.query(
             `INSERT INTO team_members (team_id, user_id, role, joined_at, phone_number)
              VALUES (?, ?, ?, NOW(), ?)`,
@@ -79,7 +79,7 @@ async function insertTeamInvitation({
     status = 'pending',
     phoneNumber = null
 }) {
-    if (await hasColumn(db, 'team_invitations', 'phone_number')) {
+    if (phoneNumber) {
         return db.query(
             `INSERT INTO team_invitations
              (team_id, invited_email, invited_user_id, invited_name, invited_university_id, token, expires_at, status, invited_at, phone_number)
@@ -516,16 +516,20 @@ const createTeam = async (req, res) => {
 
         // Check leader blacklist status
         const leaderBlacklist = await checkBlacklist({
-            user_id: leaderUserId,
             name: leaderName,
             university_id: leaderUniversityId,
             email: leaderEmail,
             phone_number: leaderPhoneNumber
         });
-        if (leaderBlacklist.isBlacklisted) {
+        // Also check canonical account data: caller-supplied identity must not
+        // replace the identity of an existing user resolved by email.
+        const canonicalLeaderBlacklist = leaderUserId
+            ? await checkBlacklist({ user_id: leaderUserId })
+            : { isBlacklisted: false };
+        if (leaderBlacklist.isBlacklisted || canonicalLeaderBlacklist.isBlacklisted) {
             return res.status(403).json({
                 success: false,
-                error: `Team creation blocked: Team leader is restricted from participating in club activities. Reason: ${leaderBlacklist.reason}`
+                error: `Team creation blocked: Team leader is restricted from participating in club activities. Reason: ${leaderBlacklist.reason || canonicalLeaderBlacklist.reason}`
             });
         }
 
@@ -541,6 +545,20 @@ const createTeam = async (req, res) => {
                 return res.status(403).json({
                     success: false,
                     error: `Team creation blocked: Member "${member.name || member.university_id || member.email}" is restricted from participating in club activities. Reason: ${memberBlacklist.reason}`
+                });
+            }
+        }
+
+        if (creatorJoins) {
+            const creatorBlacklist = await checkBlacklist({ user_id: creatorUserId });
+            const creatorPhoneBlacklist = creatorPhoneNumber
+                ? await checkBlacklist({ phone_number: creatorPhoneNumber })
+                : { isBlacklisted: false };
+            if (creatorBlacklist.isBlacklisted || creatorPhoneBlacklist.isBlacklisted) {
+                const reason = creatorBlacklist.reason || creatorPhoneBlacklist.reason;
+                return res.status(403).json({
+                    success: false,
+                    error: `Team creation blocked: You are restricted from participating in club activities. Reason: ${reason}`
                 });
             }
         }
@@ -857,7 +875,7 @@ const createTeam = async (req, res) => {
                 pending_leader_activation: !leaderUserId,
                 leader_mode: leaderMode,
                 leader_user_exists: leaderUserExists,
-                creator_is_member: Boolean(creatorJoins),
+                creator_is_member: Boolean(creatorUserId && (leaderUserId === creatorUserId || creatorJoins)),
             }
         });
 
@@ -901,9 +919,6 @@ const getTeamById = async (req, res) => {
         const { id } = req.params;
         const userId = req.user.user_id;
         const isPrivileged = ['admin', 'board'].includes(req.user.role);
-        const hasTeamMemberPhone = await hasColumn(db, 'team_members', 'phone_number');
-        const teamMemberPhoneSelect = hasTeamMemberPhone ? 'tm.phone_number' : 'NULL AS phone_number';
-
         const teams = await db.query(
             `SELECT t.*, c.title as competition_title, c.max_team_size, c.min_team_size
              FROM teams t
@@ -940,7 +955,7 @@ const getTeamById = async (req, res) => {
 
         // Get team members
         const members = await db.query(
-            `SELECT tm.team_member_id, tm.role, tm.joined_at, ${teamMemberPhoneSelect},
+            `SELECT tm.team_member_id, tm.role, tm.joined_at,
                     u.user_id, u.full_name, u.email, u.profile_picture
              FROM team_members tm
              INNER JOIN users u ON tm.user_id = u.user_id
@@ -1354,10 +1369,13 @@ const acceptInvitation = async (req, res) => {
             user_id: userId,
             email: userEmail
         });
-        if (userBlacklist.isBlacklisted) {
+        const invitationPhoneBlacklist = invitation.phone_number
+            ? await checkBlacklist({ phone_number: invitation.phone_number })
+            : { isBlacklisted: false };
+        if (userBlacklist.isBlacklisted || invitationPhoneBlacklist.isBlacklisted) {
             return res.status(403).json({
                 success: false,
-                error: `Cannot accept invitation: You are restricted from participating in club activities. Reason: ${userBlacklist.reason}`
+                error: `Cannot accept invitation: You are restricted from participating in club activities. Reason: ${userBlacklist.reason || invitationPhoneBlacklist.reason}`
             });
         }
 
@@ -1697,10 +1715,13 @@ const acceptInvitationNewUser = async (req, res) => {
             university_id: invitation.invited_university_id,
             email: invitation.invited_email
         });
-        if (inviteeBlacklist.isBlacklisted) {
+        const invitationPhoneBlacklist = invitation.phone_number
+            ? await checkBlacklist({ phone_number: invitation.phone_number })
+            : { isBlacklisted: false };
+        if (inviteeBlacklist.isBlacklisted || invitationPhoneBlacklist.isBlacklisted) {
             return res.status(403).json({
                 success: false,
-                error: `Cannot accept invitation: You are restricted from participating in club activities. Reason: ${inviteeBlacklist.reason}`
+                error: `Cannot accept invitation: You are restricted from participating in club activities. Reason: ${inviteeBlacklist.reason || invitationPhoneBlacklist.reason}`
             });
         }
 
@@ -1808,13 +1829,11 @@ const acceptInvitationNewUser = async (req, res) => {
         }
 
         // Add user to team
-        await db.query(
-            `INSERT INTO team_members (team_id, user_id, role, joined_at)
-             VALUES (?, ?, ?, NOW())`,
-            {
-                replacements: [invitation.team_id, newUserId, rolePlan.role],
-                type: db.QueryTypes.INSERT
-            }
+        await insertTeamMembership(
+            invitation.team_id,
+            newUserId,
+            rolePlan.role,
+            invitation.phone_number || null
         );
 
         if (rolePlan.updateTeamCreatedBy) {
