@@ -210,21 +210,9 @@ const CreateTeam = () => {
         members: validMembers
       });
 
-      // Skip member invitations for solo competitions
-      if (!isSoloStyleCompetition(competition)) {
-        // For authenticated leader accounts, preserve existing invite endpoint flow.
-        // For guests, backend already processes members from createTeam payload.
-        if (validMembers.length > 0 && ApiService.getAuthToken()) {
-          await Promise.all(
-            validMembers.map(member =>
-              ApiService.inviteToTeam(teamData.team_id, member.email, {
-                name: member.name,
-                university_id: member.university_id
-              })
-            )
-          );
-        }
-      }
+      // Team members submitted here are already processed server-side by
+      // POST /api/teams (existing users are added; new users get invitations).
+      // Do not call inviteToTeam again or it will 400 with "already invited/in a team".
 
       // Check if leader needs to activate account
       if (teamData.pending_leader_activation) {
