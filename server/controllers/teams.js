@@ -347,8 +347,8 @@ const createTeam = async (req, res) => {
 
         // Create team (created_by_user_id can be NULL for pending teams)
         const teamResult = await db.query(
-            `INSERT INTO teams (competition_id, team_name, created_by_user_id, is_locked)
-             VALUES (?, ?, ?, ?)`,
+            `INSERT INTO teams (competition_id, team_name, created_by_user_id, is_locked, created_at)
+             VALUES (?, ?, ?, ?, NOW())`,
             {
                 replacements: [competition_id, team_name, leaderUserId, false],
                 type: db.QueryTypes.INSERT
@@ -363,8 +363,8 @@ const createTeam = async (req, res) => {
         // If leader user exists, add them as team leader
         if (leaderUserId) {
             await db.query(
-                `INSERT INTO team_members (team_id, user_id, role)
-                 VALUES (?, ?, ?)`,
+                `INSERT INTO team_members (team_id, user_id, role, joined_at)
+                 VALUES (?, ?, ?, NOW())`,
                 {
                     replacements: [teamId, leaderUserId, 'leader'],
                     type: db.QueryTypes.INSERT
@@ -414,8 +414,8 @@ const createTeam = async (req, res) => {
 
             await db.query(
                 `INSERT INTO team_invitations 
-                 (team_id, invited_email, invited_user_id, invited_name, invited_university_id, token, expires_at, status)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+                 (team_id, invited_email, invited_user_id, invited_name, invited_university_id, token, expires_at, status, invited_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
                 {
                     replacements: [teamId, leader_email, null, leader_name, leader_university_id, token, expiresAt, 'pending'],
                     type: db.QueryTypes.INSERT
@@ -529,8 +529,8 @@ const createTeam = async (req, res) => {
 
                 if (memberUserExists) {
                     await db.query(
-                        `INSERT INTO team_members (team_id, user_id, role)
-                         VALUES (?, ?, ?)`,
+                        `INSERT INTO team_members (team_id, user_id, role, joined_at)
+                         VALUES (?, ?, ?, NOW())`,
                         {
                             replacements: [teamId, memberUserId, 'member'],
                             type: db.QueryTypes.INSERT
@@ -576,8 +576,8 @@ const createTeam = async (req, res) => {
 
                     await db.query(
                         `INSERT INTO team_invitations 
-                         (team_id, invited_email, invited_user_id, invited_name, invited_university_id, token, expires_at, status)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+                         (team_id, invited_email, invited_user_id, invited_name, invited_university_id, token, expires_at, status, invited_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
                         {
                             replacements: [teamId, memberEmail, null, memberName, memberUniversityId, token, expiresAt, 'pending'],
                             type: db.QueryTypes.INSERT
@@ -966,8 +966,8 @@ const inviteToTeam = async (req, res) => {
         // Existing account: add directly to team and notify
         if (userExists) {
             await db.query(
-                `INSERT INTO team_members (team_id, user_id, role)
-                 VALUES (?, ?, ?)`,
+                `INSERT INTO team_members (team_id, user_id, role, joined_at)
+                 VALUES (?, ?, ?, NOW())`,
                 {
                     replacements: [id, invitedUserId, 'member'],
                     type: db.QueryTypes.INSERT
@@ -980,8 +980,8 @@ const inviteToTeam = async (req, res) => {
 
             invitationResult = await db.query(
                 `INSERT INTO team_invitations 
-                 (team_id, invited_email, invited_user_id, invited_name, invited_university_id, token, expires_at, status)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+                 (team_id, invited_email, invited_user_id, invited_name, invited_university_id, token, expires_at, status, invited_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
                 {
                     replacements: [id, email, invitedUserId, name || null, university_id || null, token, expiresAt, 'pending'],
                     type: db.QueryTypes.INSERT
@@ -1213,8 +1213,8 @@ const acceptInvitation = async (req, res) => {
 
         // Add user to team
         await db.query(
-            `INSERT INTO team_members (team_id, user_id, role)
-             VALUES (?, ?, ?)`,
+            `INSERT INTO team_members (team_id, user_id, role, joined_at)
+             VALUES (?, ?, ?, NOW())`,
             {
                 replacements: [invitation.team_id, userId, rolePlan.role],
                 type: db.QueryTypes.INSERT
@@ -1576,8 +1576,8 @@ const acceptInvitationNewUser = async (req, res) => {
 
         // Create new user account with 'competitor' role
         const userResult = await db.query(
-            `INSERT INTO users (full_name, university_id, email, password_hash, role, is_active, department_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO users (full_name, university_id, email, password_hash, role, is_active, department_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, NOW())`,
             {
                 replacements: [
                     invitation.invited_name || 'Competitor',
@@ -1599,8 +1599,8 @@ const acceptInvitationNewUser = async (req, res) => {
 
         // Add user to team
         await db.query(
-            `INSERT INTO team_members (team_id, user_id, role)
-             VALUES (?, ?, ?)`,
+            `INSERT INTO team_members (team_id, user_id, role, joined_at)
+             VALUES (?, ?, ?, NOW())`,
             {
                 replacements: [invitation.team_id, newUserId, rolePlan.role],
                 type: db.QueryTypes.INSERT
