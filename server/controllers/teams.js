@@ -128,7 +128,16 @@ async function resolveInvitationRoleForAcceptance(invitation) {
  */
 const createTeam = async (req, res) => {
     try {
-        const { competition_id, team_name, leader_name, leader_university_id, leader_email, members = [] } = req.body;
+        const {
+            competition_id,
+            team_name,
+            leader_name,
+            leader_university_id,
+            leader_email,
+            members = [],
+            leader_mode,
+            add_creator_as_member
+        } = req.body;
 
         // Validation
         if (!competition_id || !team_name) {
@@ -138,19 +147,62 @@ const createTeam = async (req, res) => {
             });
         }
 
-        // For guest users (no auth), require leader details
         const isGuest = !req.user;
-        if (isGuest) {
-            if (!leader_name || !leader_university_id || !leader_email) {
+        const miuEmailRegex = /^[^\s@]+@miuegypt\.edu\.eg$/i;
+        const universityIdRegex = /^\d{4}\/\d{5}$/;
+
+        // A signed-in user can register themselves as leader ("self") or register
+        // somebody else as leader ("other"). Guests always provide leader details.
+        let leaderMode = isGuest ? 'other' : 'self';
+        if (!isGuest && String(leader_mode || '').trim().toLowerCase() === 'other') {
+            leaderMode = 'other';
+        }
+
+        let leaderName = String(leader_name || '').trim();
+        let leaderEmail = String(leader_email || '').trim().toLowerCase();
+        let leaderUniversityId = String(leader_university_id || '').trim();
+
+        const applyAccountAsLeader = () => {
+            leaderMode = 'self';
+            leaderName = String(req.user.full_name || '').trim() || leaderName;
+            leaderEmail = String(req.user.email || '').trim().toLowerCase() || leaderEmail;
+            leaderUniversityId = String(req.user.university_id || '').trim() || leaderUniversityId;
+        };
+
+        if (leaderMode === 'self') {
+            // The account is the leader; typed values must not override it.
+            applyAccountAsLeader();
+        } else if (!isGuest && req.user?.email && leaderEmail === String(req.user.email).trim().toLowerCase()) {
+            // Typed email belongs to the signed-in account: use the account as leader.
+            applyAccountAsLeader();
+        }
+
+        const wantsCreatorOnTeam = (() => {
+            if (isGuest || leaderMode === 'self') return false;
+            return add_creator_as_member === true
+                || add_creator_as_member === 'true'
+                || add_creator_as_member === 1
+                || add_creator_as_member === '1';
+        })();
+
+        // Leader details are required for guests and when someone else leads.
+        if (leaderMode === 'other') {
+            if (!leaderName || !leaderUniversityId || !leaderEmail) {
                 return res.status(400).json({
                     success: false,
                     error: 'Leader information required: leader_name, leader_university_id, leader_email'
                 });
             }
 
+            if (leaderName.length < 3) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'Leader name must be at least 3 characters'
+                });
+            }
+
             // Validate MIU email domain
-            const miuEmailRegex = /^[^\s@]+@miuegypt\.edu\.eg$/i;
-            if (!miuEmailRegex.test(leader_email)) {
+            if (!miuEmailRegex.test(leaderEmail)) {
                 return res.status(400).json({
                     success: false,
                     error: 'Leader email must be a valid @miuegypt.edu.eg address'
@@ -158,7 +210,7 @@ const createTeam = async (req, res) => {
             }
 
             // Validate university ID format
-            if (!/^\d{4}\/\d{5}$/.test(leader_university_id)) {
+            if (!universityIdRegex.test(leaderUniversityId)) {
                 return res.status(400).json({
                     success: false,
                     error: 'Invalid University ID format (must be YYYY/XXXXX, e.g., 2023/98765)'
@@ -203,68 +255,74 @@ const createTeam = async (req, res) => {
         }
 
         let leaderUserId = null;
-        let leaderEmail = leader_email;
-        let leaderName = leader_name;
-        let leaderUniversityId = leader_university_id;
-        let userExists = false;
+        let leaderUserExists = false;
 
-        // For authenticated users
-        if (!isGuest) {
-            leaderUserId = req.user.user_id;
-            
-            // Check if user already has a team for this competition
-            const existingTeams = await db.query(
+        const findExistingTeamForUser = async (userId) => {
+            const rows = await db.query(
                 `SELECT t.team_id, t.team_name
                  FROM teams t
                  INNER JOIN team_members tm ON t.team_id = tm.team_id
-                 WHERE t.competition_id = ? AND tm.user_id = ?`,
+                 WHERE t.competition_id = ? AND tm.user_id = ?
+                 LIMIT 1`,
                 {
-                    replacements: [competition_id, leaderUserId],
+                    replacements: [competition_id, userId],
                     type: db.QueryTypes.SELECT
                 }
             );
+            return rows && rows.length > 0 ? rows[0] : null;
+        };
 
-            if (existingTeams && existingTeams.length > 0) {
+        if (!isGuest && leaderMode === 'self') {
+            leaderUserId = req.user.user_id;
+
+            const existingTeam = await findExistingTeamForUser(leaderUserId);
+            if (existingTeam) {
                 return res.status(400).json({
                     success: false,
-                    error: `You are already a member of team "${existingTeams[0].team_name}"`
+                    error: `You are already a member of team "${existingTeam.team_name}"`
                 });
             }
         } else {
-            // For guest users, check if email exists in users table
-            const users = await db.query(
-                `SELECT user_id, full_name, university_id FROM users WHERE email = ?`,
+            // Guest creation, or a signed-in user registering somebody else as leader.
+            const leaderUsers = await db.query(
+                `SELECT user_id, full_name, university_id FROM users WHERE email = ? LIMIT 1`,
                 {
-                    replacements: [leader_email],
+                    replacements: [leaderEmail],
                     type: db.QueryTypes.SELECT
                 }
             );
 
-            if (users && users.length > 0) {
-                // User exists - use existing user info
-                leaderUserId = users[0].user_id;
-                userExists = true;
-                
-                // Check if user already has a team for this competition
-                const existingTeams = await db.query(
-                    `SELECT t.team_id, t.team_name
-                     FROM teams t
-                     INNER JOIN team_members tm ON t.team_id = tm.team_id
-                     WHERE t.competition_id = ? AND tm.user_id = ?`,
-                    {
-                        replacements: [competition_id, leaderUserId],
-                        type: db.QueryTypes.SELECT
-                    }
-                );
+            if (leaderUsers && leaderUsers.length > 0) {
+                leaderUserId = leaderUsers[0].user_id;
+                leaderUserExists = true;
+                if (!leaderName) leaderName = String(leaderUsers[0].full_name || '').trim();
+                if (!leaderUniversityId) leaderUniversityId = String(leaderUsers[0].university_id || '').trim();
 
-                if (existingTeams && existingTeams.length > 0) {
+                const existingTeam = await findExistingTeamForUser(leaderUserId);
+                if (existingTeam) {
                     return res.status(400).json({
                         success: false,
-                        error: `This email is already a member of team "${existingTeams[0].team_name}"`
+                        error: `This email is already a member of team "${existingTeam.team_name}"`
                     });
                 }
             }
-            // If user doesn't exist, leaderUserId remains null (team will be pending)
+            // If the leader has no account, leaderUserId stays null (team pending activation).
+        }
+
+        const creatorUserId = req.user?.user_id || null;
+        const creatorEmail = String(req.user?.email || '').trim().toLowerCase();
+        const creatorJoins = Boolean(
+            wantsCreatorOnTeam && creatorUserId && creatorUserId !== leaderUserId
+        );
+
+        if (creatorJoins) {
+            const existingCreatorTeam = await findExistingTeamForUser(creatorUserId);
+            if (existingCreatorTeam) {
+                return res.status(400).json({
+                    success: false,
+                    error: `You are already a member of team "${existingCreatorTeam.team_name}"`
+                });
+            }
         }
 
         // Check if team name already exists for this competition
@@ -293,14 +351,41 @@ const createTeam = async (req, res) => {
 
         // Validate submitted team size against competition constraints.
         // Leader counts as 1 member.
-        const normalizedMembers = members.filter((member) => (
-            member &&
-            typeof member === 'object' &&
-            String(member.name || '').trim() &&
-            String(member.university_id || '').trim() &&
-            String(member.email || '').trim()
-        ));
-        const submittedTeamSize = 1 + normalizedMembers.length;
+        // Normalise and de-duplicate members before validating team size.
+        const normalizedMembers = [];
+        const seenEmails = new Set();
+        const seenUniversityIds = new Set();
+
+        if (leaderEmail) seenEmails.add(leaderEmail);
+        if (leaderUniversityId) seenUniversityIds.add(leaderUniversityId);
+        if (creatorJoins) {
+            if (creatorEmail) seenEmails.add(creatorEmail);
+            const creatorUniversityId = String(req.user?.university_id || '').trim();
+            if (creatorUniversityId) seenUniversityIds.add(creatorUniversityId);
+        }
+
+        for (const member of Array.isArray(members) ? members : []) {
+            if (!member || typeof member !== 'object') continue;
+
+            const memberName = String(member.name || '').trim();
+            const memberUniversityId = String(member.university_id || '').trim();
+            const memberEmail = String(member.email || '').trim().toLowerCase();
+
+            if (!memberName || !memberUniversityId || !memberEmail) continue;
+            if (seenEmails.has(memberEmail) || seenUniversityIds.has(memberUniversityId)) continue;
+
+            seenEmails.add(memberEmail);
+            seenUniversityIds.add(memberUniversityId);
+            normalizedMembers.push({
+                ...member,
+                name: memberName,
+                university_id: memberUniversityId,
+                email: memberEmail
+            });
+        }
+
+        // Leader counts as 1; the signed-in creator counts as 1 when joining.
+        const submittedTeamSize = 1 + (creatorJoins ? 1 : 0) + normalizedMembers.length;
 
         if (submittedTeamSize < competition.min_team_size) {
             return res.status(400).json({
@@ -371,8 +456,8 @@ const createTeam = async (req, res) => {
                 }
             );
 
-            // Guest + email already in users DB: they don't get an activation link — send team confirmation
-            if (isGuest && userExists && leaderEmail) {
+            // Notify an existing leader (never the signed-in leader themselves).
+            if (leaderUserExists && leaderEmail && leaderUserId !== creatorUserId) {
                 try {
                     const mail = await ensureSendEmail();
                     if (mail) {
@@ -384,7 +469,8 @@ const createTeam = async (req, res) => {
                             month: 'long',
                             day: 'numeric'
                         });
-                        const leaderCreatedPayload = {
+
+                        const leaderPayload = {
                             teamName: team_name,
                             competitionTitle: competition.title,
                             competitionStartDate: fmt(competition.start_at),
@@ -393,18 +479,28 @@ const createTeam = async (req, res) => {
                             workspaceUrl,
                             email: leaderEmail
                         };
-                        const guestEmail = await generateGuestLeaderTeamCreatedEmail(leaderCreatedPayload);
+
+                        // Guests who created the team themselves receive a team-created
+                        // email; leaders assigned by somebody else receive an invitation.
+                        const leaderEmailContent = isGuest
+                            ? await generateGuestLeaderTeamCreatedEmail(leaderPayload)
+                            : await generateExistingUserInvitationEmail({
+                                ...leaderPayload,
+                                inviterName: String(req.user?.full_name || '').trim() || 'A teammate',
+                                expiresAt: null
+                            });
+
                         await mail({
                             to: leaderEmail,
                             fromName: 'MSP MIU - Competitions',
-                            subject: guestEmail.subject,
-                            text: guestEmail.text,
-                            html: guestEmail.html
+                            subject: leaderEmailContent.subject,
+                            text: leaderEmailContent.text,
+                            html: leaderEmailContent.html
                         });
-                        logger.info(`✅ Guest leader team-created email sent to ${leaderEmail}`);
+                        logger.info(`✅ Team leader notification sent to ${leaderEmail}`);
                     }
                 } catch (emailErr) {
-                    logger.error('Failed to send guest leader team-created email:', emailErr);
+                    logger.error('Failed to send team leader notification email:', emailErr);
                 }
             }
         } else {
@@ -417,7 +513,7 @@ const createTeam = async (req, res) => {
                  (team_id, invited_email, invited_user_id, invited_name, invited_university_id, token, expires_at, status, invited_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
                 {
-                    replacements: [teamId, leader_email, null, leader_name, leader_university_id, token, expiresAt, 'pending'],
+                    replacements: [teamId, leaderEmail, null, leaderName, leaderUniversityId, token, expiresAt, 'pending'],
                     type: db.QueryTypes.INSERT
                 }
             );
@@ -426,7 +522,7 @@ const createTeam = async (req, res) => {
             const competitionUrl = `${publicFrontendOrigin()}/competitions/${competition_id}`;
             const emailData = {
                 teamName: team_name,
-                inviterName: leader_name,
+                inviterName: String(req.user?.full_name || '').trim() || leaderName,
                 competitionTitle: competition.title || 'Competition',
                 competitionStartDate: new Date(competition.start_at).toLocaleDateString('en-US', {
                     year: 'numeric',
@@ -446,9 +542,9 @@ const createTeam = async (req, res) => {
                     month: 'long',
                     day: 'numeric'
                 }),
-                email: leader_email,
-                invitedName: leader_name,
-                invitedUniversityId: leader_university_id
+                email: leaderEmail,
+                invitedName: leaderName,
+                invitedUniversityId: leaderUniversityId
             };
 
             // Send leader invitation email (new user — create account + join as leader)
@@ -458,20 +554,33 @@ const createTeam = async (req, res) => {
                     const inviteEmail = await generateNewUserInvitationEmail(emailData);
 
                     await mail({
-                        to: leader_email,
+                        to: leaderEmail,
                         fromName: 'MSP MIU - Competitions',
                         subject: inviteEmail.subject,
                         text: inviteEmail.text,
                         html: inviteEmail.html
                     });
 
-                    logger.info(`✅ Team leader invitation email sent to ${leader_email} (new user)`);
+                    logger.info(`✅ Team leader invitation email sent to ${leaderEmail} (new user)`);
                 } else {
                     logger.warn('sendEmail unavailable: leader invitation not sent');
                 }
             } catch (emailError) {
                 logger.error('Failed to send leader invitation email:', emailError);
             }
+        }
+
+        // Add the signed-in submitter as a regular member when they chose to join
+        // a team led by somebody else.
+        if (creatorJoins) {
+            await db.query(
+                `INSERT INTO team_members (team_id, user_id, role, joined_at)
+                 VALUES (?, ?, 'member', NOW())`,
+                {
+                    replacements: [teamId, creatorUserId],
+                    type: db.QueryTypes.INSERT
+                }
+            );
         }
 
         // Process initial member invitations/additions from team creation form
@@ -644,10 +753,17 @@ const createTeam = async (req, res) => {
 
         res.status(201).json({
             success: true,
-            message: leaderUserId ? 'Team created successfully' : 'Team created! Check your email to activate your account.',
+            message: !leaderUserId
+                ? 'Team created! Check your email to activate your account.'
+                : (leaderMode === 'other' && !creatorJoins
+                    ? 'Team created successfully. The team leader has been notified.'
+                    : 'Team created successfully.'),
             data: {
                 ...teamPayload,
-                pending_leader_activation: !leaderUserId
+                pending_leader_activation: !leaderUserId,
+                leader_mode: leaderMode,
+                leader_user_exists: leaderUserExists,
+                creator_is_member: Boolean(creatorJoins),
             }
         });
 
