@@ -1037,7 +1037,13 @@ async function ensureDirectEmailTable() {
 
 const syncModels = async () => {
   try {
-    const useAlter = String(process.env.DB_SYNC_ALTER || '').toLowerCase() === 'true';
+    const alterRequested = String(process.env.DB_SYNC_ALTER || '').toLowerCase() === 'true';
+    const isProduction = String(process.env.NODE_ENV || '').toLowerCase() === 'production';
+    const useAlter = alterRequested && !isProduction;
+    if (alterRequested && isProduction) {
+      logger.warn('Ignoring DB_SYNC_ALTER in production; explicit schema patch scripts are required for database changes');
+    }
+
     if (useAlter) {
       await sequelize.sync({ alter: true });
       logger.info('Models synchronized with database successfully (alter: true)');

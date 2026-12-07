@@ -201,7 +201,8 @@ process.on("uncaughtException", (err) => {
 });
 
 const { runAutoSubmitExpiredAttempts } = require("./server/services/quizAttemptLifecycle");
-const { syncModels } = require("./server/models");
+const { sequelize, syncModels } = require("./server/models");
+const { ensureTeamPhoneSchema } = require("./server/utils/teamPhoneSchema");
 
 // Start server after DB sync / announcement column ensure
 (async () => {
@@ -209,6 +210,13 @@ const { syncModels } = require("./server/models");
     await syncModels();
   } catch (err) {
     logger.error("Database sync failed", err);
+  }
+
+  try {
+    await sequelize.authenticate();
+    await ensureTeamPhoneSchema(sequelize, logger);
+  } catch (err) {
+    logger.error("Automatic team phone schema migration failed; app will start without team phone storage", err);
   }
 
   app.listen(PORT, () => {

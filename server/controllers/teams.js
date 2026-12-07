@@ -4,6 +4,7 @@ const path = require('path');
 const { normalizeInsertId } = require('../utils/normalizeInsertId');
 const { parsePagination, paginationMeta } = require('../utils/pagination');
 const { checkBlacklist } = require('../utils/blacklistCheck');
+const { hasColumn } = require('../utils/schemaInspector');
 const logger = require('../utils/logger');
 
 // Import email templates
@@ -30,6 +31,75 @@ async function ensureSendEmail() {
 
 function publicFrontendOrigin() {
     return String(process.env.FRONTEND_URL || 'http://localhost:5173').trim().replace(/\/+$/, '');
+}
+
+function normalizeEgyptianPhoneNumber(phone) {
+    if (!phone || typeof phone !== 'string') return null;
+    const ascii = phone
+        .replace(/[٠-٩]/g, digit => String(digit.charCodeAt(0) - 1632))
+        .replace(/[۰-۹]/g, digit => String(digit.charCodeAt(0) - 1776));
+    let digits = ascii.replace(/\D/g, '');
+    if (digits.startsWith('0020')) digits = digits.slice(4);
+    else if (digits.startsWith('20')) digits = digits.slice(2);
+    if (digits.startsWith('0')) digits = digits.slice(1);
+    if (!/^1[0125][0-9]{8}$/.test(digits)) return null;
+    return `+20${digits}`;
+}
+
+async function insertTeamMembership(teamId, userId, role, phoneNumber = null) {
+    if (phoneNumber) {
+        return db.query(
+            `INSERT INTO team_members (team_id, user_id, role, joined_at, phone_number)
+             VALUES (?, ?, ?, NOW(), ?)`,
+            {
+                replacements: [teamId, userId, role, phoneNumber],
+                type: db.QueryTypes.INSERT
+            }
+        );
+    }
+
+    return db.query(
+        `INSERT INTO team_members (team_id, user_id, role, joined_at)
+         VALUES (?, ?, ?, NOW())`,
+        {
+            replacements: [teamId, userId, role],
+            type: db.QueryTypes.INSERT
+        }
+    );
+}
+
+async function insertTeamInvitation({
+    teamId,
+    email,
+    userId = null,
+    name,
+    universityId,
+    token,
+    expiresAt,
+    status = 'pending',
+    phoneNumber = null
+}) {
+    if (phoneNumber) {
+        return db.query(
+            `INSERT INTO team_invitations
+             (team_id, invited_email, invited_user_id, invited_name, invited_university_id, token, expires_at, status, invited_at, phone_number)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
+            {
+                replacements: [teamId, email, userId, name, universityId, token, expiresAt, status, phoneNumber],
+                type: db.QueryTypes.INSERT
+            }
+        );
+    }
+
+    return db.query(
+        `INSERT INTO team_invitations
+         (team_id, invited_email, invited_user_id, invited_name, invited_university_id, token, expires_at, status, invited_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+        {
+            replacements: [teamId, email, userId, name, universityId, token, expiresAt, status],
+            type: db.QueryTypes.INSERT
+        }
+    );
 }
 
 function getQuizRegistrationCloseReason(competition, quizStatus) {
@@ -128,7 +198,18 @@ async function resolveInvitationRoleForAcceptance(invitation) {
  */
 const createTeam = async (req, res) => {
     try {
-        const { competition_id, team_name, leader_name, leader_university_id, leader_email, members = [] } = req.body;
+        const {
+            competition_id,
+            team_name,
+            leader_name,
+            leader_university_id,
+            leader_email,
+            leader_phone_number,
+            members = [],
+            leader_mode,
+            add_creator_as_member,
+            creator_phone_number
+        } = req.body;
 
         // Validation
         if (!competition_id || !team_name) {
@@ -138,19 +219,88 @@ const createTeam = async (req, res) => {
             });
         }
 
-        // For guest users (no auth), require leader details
         const isGuest = !req.user;
-        if (isGuest) {
-            if (!leader_name || !leader_university_id || !leader_email) {
+        const includesPhoneNumbers = Boolean(
+            leader_phone_number ||
+            creator_phone_number ||
+            (Array.isArray(members) && members.some((member) => member?.phone_number))
+        );
+        if (includesPhoneNumbers) {
+            const [hasTeamMemberPhone, hasTeamInvitationPhone] = await Promise.all([
+                hasColumn(db, 'team_members', 'phone_number'),
+                hasColumn(db, 'team_invitations', 'phone_number')
+            ]);
+            if (!hasTeamMemberPhone || !hasTeamInvitationPhone) {
+                return res.status(503).json({
+                    success: false,
+                    error: 'Team phone storage is not enabled in this database. Run "npm run patch:team-phone-numbers" against this database, then retry.'
+                });
+            }
+        }
+
+        const leaderPhoneNumber = normalizeEgyptianPhoneNumber(String(leader_phone_number || '').trim());
+        if (leader_phone_number && !leaderPhoneNumber) {
+            return res.status(400).json({
+                success: false,
+                error: 'Leader phone number must be a valid Egyptian mobile number'
+            });
+        }
+
+        const miuEmailRegex = /^[^\s@]+@miuegypt\.edu\.eg$/i;
+        const universityIdRegex = /^\d{4}\/\d{5}$/;
+
+        // A signed-in user can register themselves as leader ("self") or register
+        // somebody else as leader ("other"). Guests always provide leader details.
+        let leaderMode = isGuest ? 'other' : 'self';
+        if (!isGuest && String(leader_mode || '').trim().toLowerCase() === 'other') {
+            leaderMode = 'other';
+        }
+
+        let leaderName = String(leader_name || '').trim();
+        let leaderEmail = String(leader_email || '').trim().toLowerCase();
+        let leaderUniversityId = String(leader_university_id || '').trim();
+
+        const applyAccountAsLeader = () => {
+            leaderMode = 'self';
+            leaderName = String(req.user.full_name || '').trim() || leaderName;
+            leaderEmail = String(req.user.email || '').trim().toLowerCase() || leaderEmail;
+            leaderUniversityId = String(req.user.university_id || '').trim() || leaderUniversityId;
+        };
+
+        if (leaderMode === 'self') {
+            // The account is the leader; typed values must not override it.
+            applyAccountAsLeader();
+        } else if (!isGuest && req.user?.email && leaderEmail === String(req.user.email).trim().toLowerCase()) {
+            // Typed email belongs to the signed-in account: use the account as leader.
+            applyAccountAsLeader();
+        }
+
+        const wantsCreatorOnTeam = (() => {
+            if (isGuest || leaderMode === 'self') return false;
+            return add_creator_as_member === true
+                || add_creator_as_member === 'true'
+                || add_creator_as_member === 1
+                || add_creator_as_member === '1';
+        })();
+
+        // Leader details are required for guests and when someone else leads.
+        if (leaderMode === 'other') {
+            if (!leaderName || !leaderUniversityId || !leaderEmail) {
                 return res.status(400).json({
                     success: false,
                     error: 'Leader information required: leader_name, leader_university_id, leader_email'
                 });
             }
 
+            if (leaderName.length < 3) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'Leader name must be at least 3 characters'
+                });
+            }
+
             // Validate MIU email domain
-            const miuEmailRegex = /^[^\s@]+@miuegypt\.edu\.eg$/i;
-            if (!miuEmailRegex.test(leader_email)) {
+            if (!miuEmailRegex.test(leaderEmail)) {
                 return res.status(400).json({
                     success: false,
                     error: 'Leader email must be a valid @miuegypt.edu.eg address'
@@ -158,7 +308,7 @@ const createTeam = async (req, res) => {
             }
 
             // Validate university ID format
-            if (!/^\d{4}\/\d{5}$/.test(leader_university_id)) {
+            if (!universityIdRegex.test(leaderUniversityId)) {
                 return res.status(400).json({
                     success: false,
                     error: 'Invalid University ID format (must be YYYY/XXXXX, e.g., 2023/98765)'
@@ -203,68 +353,81 @@ const createTeam = async (req, res) => {
         }
 
         let leaderUserId = null;
-        let leaderEmail = leader_email;
-        let leaderName = leader_name;
-        let leaderUniversityId = leader_university_id;
-        let userExists = false;
+        let leaderUserExists = false;
 
-        // For authenticated users
-        if (!isGuest) {
-            leaderUserId = req.user.user_id;
-            
-            // Check if user already has a team for this competition
-            const existingTeams = await db.query(
+        const findExistingTeamForUser = async (userId) => {
+            const rows = await db.query(
                 `SELECT t.team_id, t.team_name
                  FROM teams t
                  INNER JOIN team_members tm ON t.team_id = tm.team_id
-                 WHERE t.competition_id = ? AND tm.user_id = ?`,
+                 WHERE t.competition_id = ? AND tm.user_id = ?
+                 LIMIT 1`,
                 {
-                    replacements: [competition_id, leaderUserId],
+                    replacements: [competition_id, userId],
                     type: db.QueryTypes.SELECT
                 }
             );
+            return rows && rows.length > 0 ? rows[0] : null;
+        };
 
-            if (existingTeams && existingTeams.length > 0) {
+        if (!isGuest && leaderMode === 'self') {
+            leaderUserId = req.user.user_id;
+
+            const existingTeam = await findExistingTeamForUser(leaderUserId);
+            if (existingTeam) {
                 return res.status(400).json({
                     success: false,
-                    error: `You are already a member of team "${existingTeams[0].team_name}"`
+                    error: `You are already a member of team "${existingTeam.team_name}"`
                 });
             }
         } else {
-            // For guest users, check if email exists in users table
-            const users = await db.query(
-                `SELECT user_id, full_name, university_id FROM users WHERE email = ?`,
+            // Guest creation, or a signed-in user registering somebody else as leader.
+            const leaderUsers = await db.query(
+                `SELECT user_id, full_name, university_id FROM users WHERE email = ? LIMIT 1`,
                 {
-                    replacements: [leader_email],
+                    replacements: [leaderEmail],
                     type: db.QueryTypes.SELECT
                 }
             );
 
-            if (users && users.length > 0) {
-                // User exists - use existing user info
-                leaderUserId = users[0].user_id;
-                userExists = true;
-                
-                // Check if user already has a team for this competition
-                const existingTeams = await db.query(
-                    `SELECT t.team_id, t.team_name
-                     FROM teams t
-                     INNER JOIN team_members tm ON t.team_id = tm.team_id
-                     WHERE t.competition_id = ? AND tm.user_id = ?`,
-                    {
-                        replacements: [competition_id, leaderUserId],
-                        type: db.QueryTypes.SELECT
-                    }
-                );
+            if (leaderUsers && leaderUsers.length > 0) {
+                leaderUserId = leaderUsers[0].user_id;
+                leaderUserExists = true;
+                if (!leaderName) leaderName = String(leaderUsers[0].full_name || '').trim();
+                if (!leaderUniversityId) leaderUniversityId = String(leaderUsers[0].university_id || '').trim();
 
-                if (existingTeams && existingTeams.length > 0) {
+                const existingTeam = await findExistingTeamForUser(leaderUserId);
+                if (existingTeam) {
                     return res.status(400).json({
                         success: false,
-                        error: `This email is already a member of team "${existingTeams[0].team_name}"`
+                        error: `This email is already a member of team "${existingTeam.team_name}"`
                     });
                 }
             }
-            // If user doesn't exist, leaderUserId remains null (team will be pending)
+            // If the leader has no account, leaderUserId stays null (team pending activation).
+        }
+
+        const creatorUserId = req.user?.user_id || null;
+        const creatorEmail = String(req.user?.email || '').trim().toLowerCase();
+        const creatorJoins = Boolean(
+            wantsCreatorOnTeam && creatorUserId && creatorUserId !== leaderUserId
+        );
+        const creatorPhoneNumber = normalizeEgyptianPhoneNumber(String(creator_phone_number || '').trim());
+        if (creator_phone_number && !creatorPhoneNumber) {
+            return res.status(400).json({
+                success: false,
+                error: 'Your phone number must be a valid Egyptian mobile number'
+            });
+        }
+
+        if (creatorJoins) {
+            const existingCreatorTeam = await findExistingTeamForUser(creatorUserId);
+            if (existingCreatorTeam) {
+                return res.status(400).json({
+                    success: false,
+                    error: `You are already a member of team "${existingCreatorTeam.team_name}"`
+                });
+            }
         }
 
         // Check if team name already exists for this competition
@@ -293,14 +456,49 @@ const createTeam = async (req, res) => {
 
         // Validate submitted team size against competition constraints.
         // Leader counts as 1 member.
-        const normalizedMembers = members.filter((member) => (
-            member &&
-            typeof member === 'object' &&
-            String(member.name || '').trim() &&
-            String(member.university_id || '').trim() &&
-            String(member.email || '').trim()
-        ));
-        const submittedTeamSize = 1 + normalizedMembers.length;
+        // Normalise and de-duplicate members before validating team size.
+        const normalizedMembers = [];
+        const seenEmails = new Set();
+        const seenUniversityIds = new Set();
+
+        if (leaderEmail) seenEmails.add(leaderEmail);
+        if (leaderUniversityId) seenUniversityIds.add(leaderUniversityId);
+        if (creatorJoins) {
+            if (creatorEmail) seenEmails.add(creatorEmail);
+            const creatorUniversityId = String(req.user?.university_id || '').trim();
+            if (creatorUniversityId) seenUniversityIds.add(creatorUniversityId);
+        }
+
+        for (const member of Array.isArray(members) ? members : []) {
+            if (!member || typeof member !== 'object') continue;
+
+            const memberName = String(member.name || '').trim();
+            const memberUniversityId = String(member.university_id || '').trim();
+            const memberEmail = String(member.email || '').trim().toLowerCase();
+            const memberPhoneNumber = normalizeEgyptianPhoneNumber(String(member.phone_number || '').trim());
+
+            if (!memberName || !memberUniversityId || !memberEmail) continue;
+            if (member.phone_number && !memberPhoneNumber) {
+                return res.status(400).json({
+                    success: false,
+                    error: `Member "${memberName}" must have a valid Egyptian mobile number`
+                });
+            }
+            if (seenEmails.has(memberEmail) || seenUniversityIds.has(memberUniversityId)) continue;
+
+            seenEmails.add(memberEmail);
+            seenUniversityIds.add(memberUniversityId);
+            normalizedMembers.push({
+                ...member,
+                name: memberName,
+                university_id: memberUniversityId,
+                email: memberEmail,
+                phone_number: memberPhoneNumber
+            });
+        }
+
+        // Leader counts as 1; the signed-in creator counts as 1 when joining.
+        const submittedTeamSize = 1 + (creatorJoins ? 1 : 0) + normalizedMembers.length;
 
         if (submittedTeamSize < competition.min_team_size) {
             return res.status(400).json({
@@ -318,15 +516,20 @@ const createTeam = async (req, res) => {
 
         // Check leader blacklist status
         const leaderBlacklist = await checkBlacklist({
-            user_id: leaderUserId,
             name: leaderName,
             university_id: leaderUniversityId,
-            email: leaderEmail
+            email: leaderEmail,
+            phone_number: leaderPhoneNumber
         });
-        if (leaderBlacklist.isBlacklisted) {
+        // Also check canonical account data: caller-supplied identity must not
+        // replace the identity of an existing user resolved by email.
+        const canonicalLeaderBlacklist = leaderUserId
+            ? await checkBlacklist({ user_id: leaderUserId })
+            : { isBlacklisted: false };
+        if (leaderBlacklist.isBlacklisted || canonicalLeaderBlacklist.isBlacklisted) {
             return res.status(403).json({
                 success: false,
-                error: `Team creation blocked: Team leader is restricted from participating in club activities. Reason: ${leaderBlacklist.reason}`
+                error: `Team creation blocked: Team leader is restricted from participating in club activities. Reason: ${leaderBlacklist.reason || canonicalLeaderBlacklist.reason}`
             });
         }
 
@@ -335,12 +538,27 @@ const createTeam = async (req, res) => {
             const memberBlacklist = await checkBlacklist({
                 name: member.name,
                 university_id: member.university_id,
-                email: member.email
+                email: member.email,
+                phone_number: member.phone_number
             });
             if (memberBlacklist.isBlacklisted) {
                 return res.status(403).json({
                     success: false,
                     error: `Team creation blocked: Member "${member.name || member.university_id || member.email}" is restricted from participating in club activities. Reason: ${memberBlacklist.reason}`
+                });
+            }
+        }
+
+        if (creatorJoins) {
+            const creatorBlacklist = await checkBlacklist({ user_id: creatorUserId });
+            const creatorPhoneBlacklist = creatorPhoneNumber
+                ? await checkBlacklist({ phone_number: creatorPhoneNumber })
+                : { isBlacklisted: false };
+            if (creatorBlacklist.isBlacklisted || creatorPhoneBlacklist.isBlacklisted) {
+                const reason = creatorBlacklist.reason || creatorPhoneBlacklist.reason;
+                return res.status(403).json({
+                    success: false,
+                    error: `Team creation blocked: You are restricted from participating in club activities. Reason: ${reason}`
                 });
             }
         }
@@ -362,17 +580,10 @@ const createTeam = async (req, res) => {
 
         // If leader user exists, add them as team leader
         if (leaderUserId) {
-            await db.query(
-                `INSERT INTO team_members (team_id, user_id, role, joined_at)
-                 VALUES (?, ?, ?, NOW())`,
-                {
-                    replacements: [teamId, leaderUserId, 'leader'],
-                    type: db.QueryTypes.INSERT
-                }
-            );
+            await insertTeamMembership(teamId, leaderUserId, 'leader', leaderPhoneNumber);
 
-            // Guest + email already in users DB: they don't get an activation link — send team confirmation
-            if (isGuest && userExists && leaderEmail) {
+            // Notify an existing leader (never the signed-in leader themselves).
+            if (leaderUserExists && leaderEmail && leaderUserId !== creatorUserId) {
                 try {
                     const mail = await ensureSendEmail();
                     if (mail) {
@@ -384,7 +595,8 @@ const createTeam = async (req, res) => {
                             month: 'long',
                             day: 'numeric'
                         });
-                        const leaderCreatedPayload = {
+
+                        const leaderPayload = {
                             teamName: team_name,
                             competitionTitle: competition.title,
                             competitionStartDate: fmt(competition.start_at),
@@ -393,18 +605,28 @@ const createTeam = async (req, res) => {
                             workspaceUrl,
                             email: leaderEmail
                         };
-                        const guestEmail = await generateGuestLeaderTeamCreatedEmail(leaderCreatedPayload);
+
+                        // Guests who created the team themselves receive a team-created
+                        // email; leaders assigned by somebody else receive an invitation.
+                        const leaderEmailContent = isGuest
+                            ? await generateGuestLeaderTeamCreatedEmail(leaderPayload)
+                            : await generateExistingUserInvitationEmail({
+                                ...leaderPayload,
+                                inviterName: String(req.user?.full_name || '').trim() || 'A teammate',
+                                expiresAt: null
+                            });
+
                         await mail({
                             to: leaderEmail,
                             fromName: 'MSP MIU - Competitions',
-                            subject: guestEmail.subject,
-                            text: guestEmail.text,
-                            html: guestEmail.html
+                            subject: leaderEmailContent.subject,
+                            text: leaderEmailContent.text,
+                            html: leaderEmailContent.html
                         });
-                        logger.info(`✅ Guest leader team-created email sent to ${leaderEmail}`);
+                        logger.info(`✅ Team leader notification sent to ${leaderEmail}`);
                     }
                 } catch (emailErr) {
-                    logger.error('Failed to send guest leader team-created email:', emailErr);
+                    logger.error('Failed to send team leader notification email:', emailErr);
                 }
             }
         } else {
@@ -412,21 +634,21 @@ const createTeam = async (req, res) => {
             const token = crypto.randomBytes(32).toString('hex');
             const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
 
-            await db.query(
-                `INSERT INTO team_invitations 
-                 (team_id, invited_email, invited_user_id, invited_name, invited_university_id, token, expires_at, status, invited_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
-                {
-                    replacements: [teamId, leader_email, null, leader_name, leader_university_id, token, expiresAt, 'pending'],
-                    type: db.QueryTypes.INSERT
-                }
-            );
+            await insertTeamInvitation({
+                teamId,
+                email: leaderEmail,
+                name: leaderName,
+                universityId: leaderUniversityId,
+                token,
+                expiresAt,
+                phoneNumber: leaderPhoneNumber
+            });
 
             // Get competition details for email
             const competitionUrl = `${publicFrontendOrigin()}/competitions/${competition_id}`;
             const emailData = {
                 teamName: team_name,
-                inviterName: leader_name,
+                inviterName: String(req.user?.full_name || '').trim() || leaderName,
                 competitionTitle: competition.title || 'Competition',
                 competitionStartDate: new Date(competition.start_at).toLocaleDateString('en-US', {
                     year: 'numeric',
@@ -446,9 +668,9 @@ const createTeam = async (req, res) => {
                     month: 'long',
                     day: 'numeric'
                 }),
-                email: leader_email,
-                invitedName: leader_name,
-                invitedUniversityId: leader_university_id
+                email: leaderEmail,
+                invitedName: leaderName,
+                invitedUniversityId: leaderUniversityId
             };
 
             // Send leader invitation email (new user — create account + join as leader)
@@ -458,20 +680,26 @@ const createTeam = async (req, res) => {
                     const inviteEmail = await generateNewUserInvitationEmail(emailData);
 
                     await mail({
-                        to: leader_email,
+                        to: leaderEmail,
                         fromName: 'MSP MIU - Competitions',
                         subject: inviteEmail.subject,
                         text: inviteEmail.text,
                         html: inviteEmail.html
                     });
 
-                    logger.info(`✅ Team leader invitation email sent to ${leader_email} (new user)`);
+                    logger.info(`✅ Team leader invitation email sent to ${leaderEmail} (new user)`);
                 } else {
                     logger.warn('sendEmail unavailable: leader invitation not sent');
                 }
             } catch (emailError) {
                 logger.error('Failed to send leader invitation email:', emailError);
             }
+        }
+
+        // Add the signed-in submitter as a regular member when they chose to join
+        // a team led by somebody else.
+        if (creatorJoins) {
+            await insertTeamMembership(teamId, creatorUserId, 'member', creatorPhoneNumber);
         }
 
         // Process initial member invitations/additions from team creation form
@@ -528,14 +756,7 @@ const createTeam = async (req, res) => {
                 const memberUserExists = !!memberUserId;
 
                 if (memberUserExists) {
-                    await db.query(
-                        `INSERT INTO team_members (team_id, user_id, role, joined_at)
-                         VALUES (?, ?, ?, NOW())`,
-                        {
-                            replacements: [teamId, memberUserId, 'member'],
-                            type: db.QueryTypes.INSERT
-                        }
-                    );
+                    await insertTeamMembership(teamId, memberUserId, 'member', member.phone_number);
 
                     try {
                         const mail = await ensureSendEmail();
@@ -574,15 +795,15 @@ const createTeam = async (req, res) => {
                     const token = crypto.randomBytes(32).toString('hex');
                     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
-                    await db.query(
-                        `INSERT INTO team_invitations 
-                         (team_id, invited_email, invited_user_id, invited_name, invited_university_id, token, expires_at, status, invited_at)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
-                        {
-                            replacements: [teamId, memberEmail, null, memberName, memberUniversityId, token, expiresAt, 'pending'],
-                            type: db.QueryTypes.INSERT
-                        }
-                    );
+                    await insertTeamInvitation({
+                        teamId,
+                        email: memberEmail,
+                        name: memberName,
+                        universityId: memberUniversityId,
+                        token,
+                        expiresAt,
+                        phoneNumber: member.phone_number
+                    });
 
                     try {
                         const mail = await ensureSendEmail();
@@ -644,10 +865,17 @@ const createTeam = async (req, res) => {
 
         res.status(201).json({
             success: true,
-            message: leaderUserId ? 'Team created successfully' : 'Team created! Check your email to activate your account.',
+            message: !leaderUserId
+                ? 'Team created! Check your email to activate your account.'
+                : (leaderMode === 'other' && !creatorJoins
+                    ? 'Team created successfully. The team leader has been notified.'
+                    : 'Team created successfully.'),
             data: {
                 ...teamPayload,
-                pending_leader_activation: !leaderUserId
+                pending_leader_activation: !leaderUserId,
+                leader_mode: leaderMode,
+                leader_user_exists: leaderUserExists,
+                creator_is_member: Boolean(creatorUserId && (leaderUserId === creatorUserId || creatorJoins)),
             }
         });
 
@@ -691,7 +919,6 @@ const getTeamById = async (req, res) => {
         const { id } = req.params;
         const userId = req.user.user_id;
         const isPrivileged = ['admin', 'board'].includes(req.user.role);
-
         const teams = await db.query(
             `SELECT t.*, c.title as competition_title, c.max_team_size, c.min_team_size
              FROM teams t
@@ -1142,10 +1369,13 @@ const acceptInvitation = async (req, res) => {
             user_id: userId,
             email: userEmail
         });
-        if (userBlacklist.isBlacklisted) {
+        const invitationPhoneBlacklist = invitation.phone_number
+            ? await checkBlacklist({ phone_number: invitation.phone_number })
+            : { isBlacklisted: false };
+        if (userBlacklist.isBlacklisted || invitationPhoneBlacklist.isBlacklisted) {
             return res.status(403).json({
                 success: false,
-                error: `Cannot accept invitation: You are restricted from participating in club activities. Reason: ${userBlacklist.reason}`
+                error: `Cannot accept invitation: You are restricted from participating in club activities. Reason: ${userBlacklist.reason || invitationPhoneBlacklist.reason}`
             });
         }
 
@@ -1212,13 +1442,11 @@ const acceptInvitation = async (req, res) => {
         }
 
         // Add user to team
-        await db.query(
-            `INSERT INTO team_members (team_id, user_id, role, joined_at)
-             VALUES (?, ?, ?, NOW())`,
-            {
-                replacements: [invitation.team_id, userId, rolePlan.role],
-                type: db.QueryTypes.INSERT
-            }
+        await insertTeamMembership(
+            invitation.team_id,
+            userId,
+            rolePlan.role,
+            invitation.phone_number || null
         );
 
         if (rolePlan.updateTeamCreatedBy) {
@@ -1487,10 +1715,13 @@ const acceptInvitationNewUser = async (req, res) => {
             university_id: invitation.invited_university_id,
             email: invitation.invited_email
         });
-        if (inviteeBlacklist.isBlacklisted) {
+        const invitationPhoneBlacklist = invitation.phone_number
+            ? await checkBlacklist({ phone_number: invitation.phone_number })
+            : { isBlacklisted: false };
+        if (inviteeBlacklist.isBlacklisted || invitationPhoneBlacklist.isBlacklisted) {
             return res.status(403).json({
                 success: false,
-                error: `Cannot accept invitation: You are restricted from participating in club activities. Reason: ${inviteeBlacklist.reason}`
+                error: `Cannot accept invitation: You are restricted from participating in club activities. Reason: ${inviteeBlacklist.reason || invitationPhoneBlacklist.reason}`
             });
         }
 
@@ -1598,13 +1829,11 @@ const acceptInvitationNewUser = async (req, res) => {
         }
 
         // Add user to team
-        await db.query(
-            `INSERT INTO team_members (team_id, user_id, role, joined_at)
-             VALUES (?, ?, ?, NOW())`,
-            {
-                replacements: [invitation.team_id, newUserId, rolePlan.role],
-                type: db.QueryTypes.INSERT
-            }
+        await insertTeamMembership(
+            invitation.team_id,
+            newUserId,
+            rolePlan.role,
+            invitation.phone_number || null
         );
 
         if (rolePlan.updateTeamCreatedBy) {

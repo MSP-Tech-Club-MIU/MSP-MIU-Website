@@ -30,6 +30,10 @@ const TeamMember = sequelize.define('TeamMember', {
     allowNull: false,
     defaultValue: 'member'
   },
+  phone_number: {
+    type: DataTypes.STRING(20),
+    allowNull: true
+  },
   joined_at: {
     type: DataTypes.DATE,
     defaultValue: DataTypes.NOW,

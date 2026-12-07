@@ -13,6 +13,7 @@ const { logAdminAction } = require('../utils/adminNotification');
 const { loadCurrentSeasonBoardMember } = require('../middlewares/adminAuth');
 const { isAdminEligibleBoardMember } = require('../utils/adminEligibleBoard');
 const { isProgramsEligibleBoardMember } = require('../utils/programsEligibleBoard');
+const { hasColumn } = require('../utils/schemaInspector');
 const logger = require('../utils/logger');
 
 /**
@@ -1195,6 +1196,8 @@ const getCompetitionTeams = async (req, res) => {
     try {
         const { id } = req.params;
         const { page, limit, offset } = parsePagination(req.query);
+        const hasTeamMemberPhone = await hasColumn(sequelize, 'team_members', 'phone_number');
+        const teamMemberPhoneSelect = hasTeamMemberPhone ? 'tm.phone_number' : 'NULL AS phone_number';
 
         const countRows = await sequelize.query(
             `SELECT COUNT(*) AS total FROM teams WHERE competition_id = ?`,
@@ -1238,6 +1241,7 @@ const getCompetitionTeams = async (req, res) => {
                         tm.team_member_id,
                         tm.role,
                         tm.joined_at,
+                        ${teamMemberPhoneSelect},
                         u.user_id,
                         u.full_name,
                         u.email,
@@ -1259,6 +1263,7 @@ const getCompetitionTeams = async (req, res) => {
                 team_member_id: memberRow.team_member_id,
                 role: memberRow.role,
                 joined_at: memberRow.joined_at,
+                phone_number: memberRow.phone_number,
                 user_id: memberRow.user_id,
                 full_name: memberRow.full_name,
                 email: memberRow.email,
@@ -1412,6 +1417,12 @@ const deleteAdminTeam = async (req, res) => {
 const getAdminTeamDetails = async (req, res) => {
     try {
         const { id } = req.params; // team_id
+        const [hasTeamMemberPhone, hasInvitationPhone] = await Promise.all([
+            hasColumn(sequelize, 'team_members', 'phone_number'),
+            hasColumn(sequelize, 'team_invitations', 'phone_number')
+        ]);
+        const teamMemberPhoneSelect = hasTeamMemberPhone ? 'tm.phone_number' : 'NULL AS phone_number';
+        const invitationPhoneSelect = hasInvitationPhone ? 'ti.phone_number' : 'NULL AS phone_number';
         const teamRows = await sequelize.query(
             `SELECT t.team_id, t.competition_id, t.team_name, t.is_locked, t.created_at
              FROM teams t
@@ -1435,7 +1446,8 @@ const getAdminTeamDetails = async (req, res) => {
                     tm.joined_at,
                     u.full_name,
                     u.email,
-                    u.university_id
+                    u.university_id,
+                    ${teamMemberPhoneSelect}
              FROM team_members tm
              INNER JOIN users u ON tm.user_id = u.user_id
              WHERE tm.team_id = ?
@@ -1452,6 +1464,7 @@ const getAdminTeamDetails = async (req, res) => {
                     ti.invited_email,
                     ti.invited_name,
                     ti.invited_university_id,
+                    ${invitationPhoneSelect},
                     ti.status,
                     ti.expires_at,
                     ti.invited_at AS created_at

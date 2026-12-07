@@ -54,7 +54,7 @@ Without R2, uploads fall back to local `server/uploads/`.
 
 | Variable | Description |
 |----------|-------------|
-| `DB_SYNC_ALTER` | If `true`, Sequelize `alter: true` on sync — **prefer patch scripts** |
+| `DB_SYNC_ALTER` | If `true`, Sequelize `alter: true` on sync outside production; ignored in production. Prefer patch scripts. |
 | `JUDGE_BOARD_POSITIONS` | CSV of board positions allowed to judge (default `President,Vice President,Head,Co-Head`) |
 | `JUDGE_BOARD_DEPARTMENT_IDS` | CSV of dept IDs; empty = any dept among allowed positions |
 | `QUIZ_DEBUG` | Extra quiz logging when set |

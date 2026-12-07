@@ -20,6 +20,7 @@
     "test-announcement-email-progress": "node scripts/testAnnouncementEmailJobProgress.js",
     "test-create-team-flow": "node scripts/testCompetitionCreateTeamFlow.mjs",
     "patch:season-schema": "node scripts/patchSeasonSchema.js",
+    "patch:team-phone-numbers": "node scripts/patchTeamPhoneNumbers.js",
     "patch:cms-schema": "node scripts/patchCmsSchema.js",
     "patch:email-schema": "node scripts/patchEmailSchema.js",
     "patch:board-faculty": "node scripts/patchBoardFaculty.js",

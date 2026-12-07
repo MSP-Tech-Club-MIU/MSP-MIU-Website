@@ -1,5 +1,5 @@
 const bcrypt = require('bcrypt');
-const { User, Season } = require('../models');
+const { User, Season, Member } = require('../models');
 const { Op } = require('sequelize');
 const path = require('path');
 const fs = require('fs');
@@ -334,6 +334,26 @@ const getProfile = async (req, res) => {
 
         // Convert to plain object and add profile picture URL
         const userObj = user.toJSON();
+        const [memberRecords, defaultSeason] = await Promise.all([
+            Member.findAll({
+                // Trust only an explicit account link; email alone can expose another member's phone.
+                where: { user_id: userId },
+                attributes: ['member_id', 'phone_number', 'season_id'],
+                order: [['season_id', 'DESC'], ['member_id', 'DESC']]
+            }).catch((error) => {
+                logger.warn('Could not load member phone number for profile autofill:', error.message);
+                return [];
+            }),
+            getDefaultSeason()
+        ]);
+        const currentSeasonMember = defaultSeason
+            ? memberRecords.find((member) => member.season_id === defaultSeason.season_id)
+            : null;
+        const memberWithPhone = currentSeasonMember?.phone_number
+            ? currentSeasonMember
+            : memberRecords.find((member) => member.phone_number);
+        userObj.phone_number = memberWithPhone?.phone_number || null;
+
         if (userObj.profile_picture) {
             // If it's a cloud URL, use it directly, otherwise use local path
             if (userObj.profile_picture.startsWith('http://') || userObj.profile_picture.startsWith('https://')) {
@@ -343,7 +363,6 @@ const getProfile = async (req, res) => {
             }
         }
 
-        const defaultSeason = await getDefaultSeason();
         const userSeason = userObj.season
             ? serializeSeason(userObj.season)
             : null;
